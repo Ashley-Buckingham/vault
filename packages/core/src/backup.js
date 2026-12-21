@@ -24,8 +24,8 @@ function backupTimestamp() {
 async function createBackupDir(vaultDir, kind) {
   const ts = backupTimestamp();
   const dir = path.join(vaultDir, BACKUP_SUBDIR, kind, ts);
-  await fsp.mkdir(dir, { recursive: true });
-  return dir;
+  await fsp.mkdir(path.dirname(dir), { recursive: true });
+  return fsp.mkdtemp(dir + "-");
 }
 
 /**

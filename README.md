@@ -124,8 +124,10 @@ vault push-secrets --provider gitlab --repo 12345 --name my-env --no-backup
 
 ```bash
 export GITLAB_TOKEN='...'
-vault pull-secrets --provider gitlab --repo group%2Fproject --name gitlab-env
+vault pull-secrets --provider gitlab --repo group/project --name gitlab-env
 ```
+
+GitLab updates preserve existing masking and protection settings. Pulls stop if multiple scopes share a key or a value is unavailable.
 
 Token can be overridden with `--token-env VAR`. GitLab base URL defaults to `https://gitlab.com`; set `GITLAB_URL` or `--gitlab-url` for self-hosted.
 

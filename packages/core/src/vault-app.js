@@ -596,9 +596,10 @@ async function pullSecretsCommand(options) {
   }
 
   const env = Object.create(null);
-  for (const key of keys) {
-    const value = await gitlab.getProjectVariable(projectId, key, token, baseUrl);
-    env[key] = value != null ? value : "";
+  for (const { key, value } of variables) {
+    if (Object.hasOwn(env, key)) throw new Error(`Multiple GitLab scopes for ${key}. Pull cancelled.`);
+    if (typeof value !== "string") throw new Error(`Missing GitLab value for ${key}. Pull cancelled.`);
+    env[key] = value;
   }
 
   const entryName = sanitizeEntryName(options.name || options.entry || options._[0] || "gitlab-env");
@@ -731,7 +732,7 @@ async function loadEntryToPath(vaultDir, entryName, targetPath, options = {}) {
   if (!options.force && fs.existsSync(safeTargetPath)) {
     throw new Error(`${safeTargetPath} already exists`);
   }
-  await fsp.writeFile(safeTargetPath, plaintext, { mode: 0o600 });
+  await fsp.writeFile(safeTargetPath, plaintext, { mode: 0o600, flag: options.force ? "w" : "wx" });
 }
 
 /**

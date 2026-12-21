@@ -48,6 +48,7 @@ async function resolveCode(runtime, options, promptText, hooks = {}) {
     }
     return value.trim();
   }
+  if (options.promptTotp) return (await options.promptTotp(promptText)).trim();
   const stdinOk = runtime.stdinIsTTY !== false;
   if (!stdinOk) {
     throw new Error("TOTP required. Use totp-env, options.totpCode, or enable stdin TTY / promptLine.");

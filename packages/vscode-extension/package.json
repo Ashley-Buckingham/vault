@@ -37,8 +37,9 @@
       "properties": {
         "vault.path": {
           "type": "string",
-          "default": "vault",
-          "description": "Vault directory relative to the workspace folder, or absolute path."
+          "default": "",
+          "scope": "window",
+          "description": "Override the Vault directory with an absolute path or a path relative to the first workspace folder. Leave empty to use Vault's normal environment and configuration defaults."
         }
       }
     },
@@ -55,8 +56,7 @@
       "vault": [
         {
           "id": "vaultEntries",
-          "name": "Vault",
-          "when": "true"
+          "name": "Vault"
         }
       ]
     },
@@ -90,6 +90,13 @@
         "command": "vault.status",
         "title": "Vault: Show Status"
       },
+      { "command": "vault.pushSecrets", "title": "Vault: Push Secrets to GitHub or GitLab", "icon": "$(cloud-upload)" },
+      { "command": "vault.pullSecrets", "title": "Vault: Pull GitLab Variables", "icon": "$(cloud-download)" },
+      {
+        "command": "vault.openSettings",
+        "title": "Vault: Open Settings",
+        "icon": "$(settings-gear)"
+      },
       {
         "command": "vault.loadEntry",
         "title": "Vault: Load entry (decrypt to workspace)",
@@ -110,7 +117,16 @@
       }
     ],
     "menus": {
+      "explorer/context": [
+        {
+          "command": "vault.encryptFile",
+          "when": "resourceScheme == file && !explorerResourceIsFolder",
+          "group": "2_workspace"
+        }
+      ],
       "view/title": [
+        { "command": "vault.pushSecrets", "when": "view == vaultEntries", "group": "navigation@4" },
+        { "command": "vault.pullSecrets", "when": "view == vaultEntries", "group": "navigation@5" },
         {
           "command": "vault.createVault",
           "when": "view == vaultEntries && vault:notInitialized",
@@ -118,21 +134,27 @@
         },
         {
           "command": "vault.unlock",
-          "when": "view == vaultEntries && vault:initialized",
+          "when": "view == vaultEntries && vault:locked",
           "group": "navigation@1"
         },
         {
           "command": "vault.lock",
-          "when": "view == vaultEntries && vault:initialized",
+          "when": "view == vaultEntries && vault:unlocked",
           "group": "navigation@2"
         },
         {
           "command": "vault.refresh",
           "when": "view == vaultEntries",
           "group": "navigation@3"
+        },
+        {
+          "command": "vault.openSettings",
+          "when": "view == vaultEntries",
+          "group": "2_settings"
         }
       ],
       "view/item/context": [
+        { "command": "vault.pushSecrets", "when": "view == vaultEntries && viewItem == vaultEntry", "group": "2_sync" },
         {
           "command": "vault.loadEntry",
           "when": "view == vaultEntries && viewItem == vaultEntry",

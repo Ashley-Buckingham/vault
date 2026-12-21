@@ -1,5 +1,6 @@
 "use strict";
 
+const fs = require("node:fs/promises");
 const path = require("node:path");
 const os = require("node:os");
 const vscode = require("vscode");
@@ -30,12 +31,9 @@ function runtimeForWorkspace(context) {
  */
 function resolveVaultDirPath(context) {
   const config = vscode.workspace.getConfiguration("vault");
-  const raw = config.get("path", "vault");
+  const raw = config.get("path", "");
   const rt = runtimeForWorkspace(context);
-  if (path.isAbsolute(raw)) {
-    return raw;
-  }
-  return path.resolve(rt.cwd, raw);
+  return vaultCore.createVaultContext(rt).resolveVaultDir(raw.trim() || undefined);
 }
 
 /**
@@ -158,42 +156,32 @@ function syncVaultUiContext(data) {
   const st = data.status;
   const initialized = !!(st && st.initialized);
   void vscode.commands.executeCommand("setContext", "vault:initialized", initialized);
-  void vscode.commands.executeCommand("setContext", "vault:notInitialized", !initialized);
+  void vscode.commands.executeCommand("setContext", "vault:notInitialized", !!st && !initialized);
+  void vscode.commands.executeCommand("setContext", "vault:unlocked", initialized && !!st.unlocked);
+  void vscode.commands.executeCommand("setContext", "vault:locked", initialized && !st.unlocked);
 }
 
-/**
- * Options for @vault/core save when stdin is not a TTY (VS Code prompts).
- * First-time init skips TOTP (CLI supports TOTP); otherwise TOTP unlock uses existing manifest.
- * @param {boolean} vaultInitialized
- * @returns {object}
- */
-function buildVaultSaveOptions(vaultInitialized) {
-  return {
-    silent: true,
-    ...(!vaultInitialized ? { noTotp: true } : {}),
-    promptSecret: async (promptText) => {
-      const isPassword = /passphrase|password/i.test(promptText);
-      const value = await vscode.window.showInputBox({
-        prompt: promptText,
-        password: isPassword,
-        ignoreFocusOut: true,
-      });
-      if (value === undefined) {
-        throw new Error("Cancelled");
-      }
-      return value;
-    },
-    promptLine: async (promptText) => {
-      const value = await vscode.window.showInputBox({
-        prompt: promptText,
-        ignoreFocusOut: true,
-      });
-      if (value === undefined) {
-        throw new Error("Cancelled");
-      }
-      return value;
-    },
-  };
+async function promptSecret(prompt) {
+  const value = await vscode.window.showInputBox({ prompt, password: true, ignoreFocusOut: true });
+  if (value === undefined) throw new Error("Cancelled");
+  return value;
+}
+
+async function vaultOptions(status) {
+  const options = { silent: true, promptSecret, promptTotp: promptSecret };
+  if (!status.initialized) {
+    const choice = await vscode.window.showQuickPick(["Passphrase and TOTP", "Passphrase only"], {
+      placeHolder: "Choose how to unlock this vault",
+    });
+    if (!choice) throw new Error("Cancelled");
+    options.noTotp = choice === "Passphrase only";
+    if (!options.noTotp) {
+      const seed = vaultCore.totp.generateTotpSecret();
+      options["totp-secret"] = seed;
+      options.promptTotp = () => promptSecret(`Add this key to your authenticator and enter its six-digit code — ${seed}`);
+    }
+  }
+  return options;
 }
 
 /**
@@ -209,6 +197,9 @@ function activate(context) {
     vscode.commands.registerCommand("vault.unlock", () => unlockVault(context, output)),
     vscode.commands.registerCommand("vault.lock", () => lockVault(context, output)),
     vscode.commands.registerCommand("vault.status", () => showStatus(context, output)),
+    vscode.commands.registerCommand("vault.pushSecrets", (item) => syncRemote(context, output, "push", item)),
+    vscode.commands.registerCommand("vault.pullSecrets", () => syncRemote(context, output, "pull")),
+    vscode.commands.registerCommand("vault.openSettings", () => vscode.commands.executeCommand("workbench.action.openSettings", "@ext:vault.vault-vscode")),
     vscode.commands.registerCommand("vault.loadEntry", (item) => loadEntry(context, output, item)),
     vscode.commands.registerCommand("vault.saveActiveFile", () => saveActiveFile(context, output)),
     vscode.commands.registerCommand("vault.encryptFile", (item) => encryptFile(context, output, item)),
@@ -220,23 +211,33 @@ function activate(context) {
   void vscode.commands.executeCommand("setContext", "vault:initialized", false);
   void vscode.commands.executeCommand("setContext", "vault:notInitialized", true);
 
-  vscode.workspace.onDidChangeConfiguration((e) => {
-    if (e.affectsConfiguration("vault.path")) {
-      tree.refresh();
-    }
-  });
-
-  const folder = vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders[0];
-  if (folder) {
-    const wEnv = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, "**/.env*"));
-    const wVault = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, "**/vault/**"));
-    for (const w of [wEnv, wVault]) {
+  let watchers = [];
+  const watchFiles = () => {
+    watchers.forEach((watcher) => watcher.dispose());
+    const folder = vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders[0];
+    watchers = [];
+    if (!folder) return;
+    watchers.push(
+      vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, "**/.env*")),
+      vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(resolveVaultDirPath(context), "**/*"))
+    );
+    for (const w of watchers) {
       w.onDidChange(() => tree.refresh());
       w.onDidCreate(() => tree.refresh());
       w.onDidDelete(() => tree.refresh());
-      context.subscriptions.push(w);
     }
-  }
+  };
+  watchFiles();
+  context.subscriptions.push({ dispose: () => watchers.forEach((watcher) => watcher.dispose()) });
+  context.subscriptions.push(vscode.workspace.onDidChangeConfiguration((e) => {
+    if (e.affectsConfiguration("vault.path")) {
+      watchFiles();
+      tree.refresh();
+    }
+  }), vscode.workspace.onDidChangeWorkspaceFolders(() => {
+    watchFiles();
+    tree.refresh();
+  }));
   context.subscriptions.push(output);
 }
 
@@ -527,7 +528,7 @@ class VaultTreeItem extends vscode.TreeItem {
         `Expected manifest: ${manifestPath}`,
         "",
         "Click this row or use the toolbar “Create vault”, or encrypt a file under “Workspace env files”.",
-        "First-time setup from the editor uses a passphrase only (use the CLI if you need TOTP on create).",
+        "Choose a passphrase with or without an authenticator code.",
       ].join("\n"),
       command: {
         command: "vault.createVault",
@@ -705,6 +706,83 @@ async function showStatus(context, output) {
   }
 }
 
+async function syncRemote(context, output, direction, item) {
+  try {
+    const ctx = makeCtx(context);
+    const vaultDir = resolveVaultDirPath(context);
+    const status = await ctx.getVaultStatus(vaultDir);
+    if (!status.initialized) {
+      vscode.window.showWarningMessage("Create a vault before syncing secrets.");
+      return;
+    }
+    let provider = "gitlab";
+    if (direction === "push") {
+      const choice = await vscode.window.showQuickPick([
+        { label: "GitHub Actions secrets", provider: "github" },
+        { label: "GitLab CI/CD variables", provider: "gitlab" },
+      ], { placeHolder: "Choose where to push secrets" });
+      if (!choice) return;
+      provider = choice.provider;
+    }
+    const repo = await vscode.window.showInputBox({
+      title: direction === "push" ? "Push secrets" : "Pull GitLab variables",
+      prompt: provider === "github" ? "GitHub repository (owner/repo)" : "GitLab project ID or group/project",
+      placeHolder: provider === "github" ? "owner/repository" : "group/project or numeric project ID",
+      validateInput: (value) => {
+        const s = value.trim();
+        if (provider === "github") return /^[^/\s]+\/[^/\s]+$/.test(s) ? null : "Enter owner/repository.";
+        return /^(\d+|[^/\s]+(?:\/[^/\s]+)+)$/.test(s) ? null : "Enter a project ID or group/project.";
+      },
+    });
+    if (repo === undefined) return;
+    const defaultToken = provider === "github" ? "GITHUB_TOKEN" : "GITLAB_TOKEN";
+    const tokenEnv = await vscode.window.showInputBox({
+      prompt: "Environment variable containing the access token",
+      value: defaultToken,
+      validateInput: (value) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(value) ? null : "Enter a valid environment variable name.",
+    });
+    if (tokenEnv === undefined) return;
+    if (!process.env[tokenEnv]?.trim()) {
+      vscode.window.showErrorMessage(`${tokenEnv} is not set in Cursor's environment. Start Cursor with the token set and try again.`);
+      return;
+    }
+    if (provider === "gitlab" && process.env.GITLAB_URL) {
+      const url = new URL(process.env.GITLAB_URL);
+      if (url.protocol !== "https:") throw new Error("GITLAB_URL must use HTTPS for sync from the extension.");
+    }
+    let name = item?.entryName;
+    const entries = await ctx.getEntriesList(vaultDir);
+    if (direction === "push" && !name) {
+      if (!entries.length) { vscode.window.showWarningMessage("No vault entries to push."); return; }
+      const selected = await vscode.window.showQuickPick(entries.map((e) => ({ label: e.name, description: formatPayloadHint(e.payload) })), { placeHolder: "Choose the vault entry to push" });
+      if (!selected) return;
+      name = selected.label;
+    }
+    if (direction === "pull") {
+      name = await vscode.window.showInputBox({ prompt: "Vault entry to create or replace", value: "gitlab-env", validateInput: (value) => /^[A-Za-z0-9._-]+$/.test(value) ? null : "Use letters, numbers, dots, underscores or hyphens." });
+      if (name === undefined) return;
+    }
+    const destination = provider === "github" ? "GitHub" : `GitLab (${process.env.GITLAB_URL || "https://gitlab.com"})`;
+    const message = direction === "push"
+      ? `Push entries from “${name}” to ${destination} project ${repo.trim()}? Existing remote values may be replaced.`
+      : `Pull variables from ${destination} project ${repo.trim()} into “${name}”? An existing entry will be replaced.`;
+    const confirmed = await vscode.window.showWarningMessage(message, { modal: true }, direction === "push" ? "Push" : "Pull");
+    if (confirmed !== (direction === "push" ? "Push" : "Pull")) return;
+    const options = { ...await vaultOptions(status), vault: vaultDir, provider, repo: repo.trim(), name, "token-env": tokenEnv, _: [], log: (line) => output.append(line) };
+    await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `Vault: ${direction === "push" ? "Pushing secrets" : "Pulling variables"}` }, async () => {
+      if (direction === "push") await ctx.pushSecretsCommand(options);
+      else await ctx.pullSecretsCommand(options);
+    });
+    vscode.window.showInformationMessage(`Vault ${direction} completed. See the Vault output for details.`);
+    await vscode.commands.executeCommand("vault.refresh");
+  } catch (err) {
+    const message = String(err && err.message ? err.message : err);
+    if (message === "Cancelled") return;
+    output.appendLine(message);
+    vscode.window.showErrorMessage(`Vault sync failed: ${message}${direction === "push" ? " Some remote values may already have been updated." : ""}`);
+  }
+}
+
 /**
  * Load vault entry to workspace (decrypt). With no argument, shows a Quick Pick of entries.
  * @param {vscode.ExtensionContext} context
@@ -763,7 +841,24 @@ async function loadEntryByName(context, output, entryName) {
     const found = entries.find((e) => e.name === entryName);
     const targetName = found && found.payload && found.payload.sourceFile ? found.payload.sourceFile : ".env";
     const targetPath = vaultCore.resolvePathUnderBase(rt.cwd, targetName);
-    await ctx.loadEntryToPath(vaultDir, entryName, targetPath, { force: true, silent: true });
+    const existing = await fs.lstat(targetPath).catch((error) => {
+      if (error.code !== "ENOENT") throw error;
+      return null;
+    });
+    if (existing && !existing.isFile()) throw new Error("Restore requires a regular file.");
+    if (existing) {
+      const answer = await vscode.window.showWarningMessage(
+        `Overwrite ${targetPath} with ${entryName}?`, { modal: true }, "Overwrite"
+      );
+      if (answer !== "Overwrite") return;
+    }
+    const options = found?.payload.version === 1
+      ? { promptSecret: () => promptSecret("Legacy entry passphrase") }
+      : await vaultOptions(await ctx.getVaultStatus(vaultDir));
+    if (vscode.workspace.textDocuments.some((doc) => doc.uri.fsPath === targetPath && doc.isDirty)) {
+      throw new Error("Save or discard your edits before restoring this file.");
+    }
+    await ctx.loadEntryToPath(vaultDir, entryName, targetPath, { ...options, force: !!existing });
     output.appendLine(`Loaded ${entryName} → ${targetPath}`);
     vscode.window.showInformationMessage(`Loaded ${entryName}`);
     await vscode.commands.executeCommand("vault.refresh");
@@ -783,6 +878,7 @@ async function saveActiveFile(context, output) {
     vscode.window.showWarningMessage("Save the file to disk first, then run again.");
     return;
   }
+  if (editor.document.isDirty && !(await editor.document.save())) return;
   await saveFilePathToVault(context, output, editor.document.uri.fsPath);
 }
 
@@ -802,7 +898,18 @@ async function encryptFile(context, output, item) {
   } else {
     const FILE_EXT = vaultCore.constants.FILE_EXT;
     const uris = await findWorkspaceEnvUris(context, FILE_EXT);
-    if (uris.length === 0) {
+    let picked;
+    if (uris.length > 0) {
+      picked = await vscode.window.showQuickPick(
+        [
+          ...uris.map((uri) => ({ label: vscode.workspace.asRelativePath(uri), description: uri.fsPath, uri })),
+          { label: "$(folder-opened) Browse for another file…", browse: true },
+        ],
+        { placeHolder: "Pick a file to encrypt into the vault", matchOnDescription: true }
+      );
+      if (!picked) return;
+    }
+    if (!picked || picked.browse) {
       const dlg = await vscode.window.showOpenDialog({
         canSelectMany: false,
         openLabel: "Encrypt into vault",
@@ -816,17 +923,6 @@ async function encryptFile(context, output, item) {
       }
       fsPath = dlg[0].fsPath;
     } else {
-      const picked = await vscode.window.showQuickPick(
-        uris.map((uri) => ({
-          label: vscode.workspace.asRelativePath(uri),
-          description: uri.fsPath,
-          uri,
-        })),
-        { placeHolder: "Pick a file to encrypt into the vault" }
-      );
-      if (!picked) {
-        return;
-      }
       fsPath = picked.uri.fsPath;
     }
   }
@@ -840,19 +936,21 @@ async function encryptFile(context, output, item) {
  * @returns {Promise<void>}
  */
 async function saveFilePathToVault(context, output, fsPath) {
+  const document = vscode.workspace.textDocuments.find((doc) => doc.uri.fsPath === fsPath && doc.isDirty);
+  if (document && !(await document.save())) return;
   const vaultDir = resolveVaultDirPath(context);
   const ctx = makeCtx(context);
   const stBefore = await ctx.getVaultStatus(vaultDir);
   const base = path.basename(fsPath).replace(/[^a-zA-Z0-9._-]+/g, "-") || "env";
-  const entryName =
-    (await vscode.window.showInputBox({
+  const input = await vscode.window.showInputBox({
       prompt: "Entry name in vault (encrypt)",
       value: base,
-    })) || base;
-  const saveOptsBase = buildVaultSaveOptions(stBefore.initialized);
+  });
+  if (input === undefined) return;
+  const entryName = vaultCore.entries.sanitizeEntryName(input || base);
   try {
     await ctx.saveFileToVault(vaultDir, fsPath, entryName, {
-      ...saveOptsBase,
+      ...await vaultOptions(stBefore),
       force: false,
       remove: false,
     });
@@ -873,7 +971,7 @@ async function saveFilePathToVault(context, output, fsPath) {
       try {
         const stNow = await ctx.getVaultStatus(vaultDir);
         await ctx.saveFileToVault(vaultDir, fsPath, entryName, {
-          ...buildVaultSaveOptions(stNow.initialized),
+          ...await vaultOptions(stNow),
           force: true,
           remove: false,
         });

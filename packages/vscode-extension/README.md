@@ -19,11 +19,12 @@ If two different paths share the same parent folder name and filename, pairing c
 
 ## Actions
 
-- **First-time / not initialized:** use the **Create vault** button in the view title, or click **status: not initialized** / **Create vault (encrypt first file…)** in the tree. Pick a workspace file (Quick Pick) or choose any file in a dialog if there are no `**/.env*` matches. Enter a passphrase — this creates `vault.json` under your configured vault path (editor flow is passphrase-only; use the CLI if you need TOTP on create). **Unlock** / **Lock** show only after the vault exists.
+- **First-time / not initialized:** use the **Create vault** button in the view title, or click **status: not initialized** / **Create vault (encrypt first file…)** in the tree. Pick a workspace file (Quick Pick) or choose any file in a dialog if there are no `**/.env*` matches. Choose passphrase with TOTP or passphrase only. For TOTP, add the displayed key to your authenticator and verify a code. **Unlock** / **Lock** show only after the vault exists.
 - **Encrypt:** right‑click a workspace env row → **Encrypt file to vault**, or **Vault: Encrypt file to vault** / **Vault: Save active file to vault** from the Command Palette. If an entry name already exists, you can confirm **Overwrite**.
-- **Decrypt / load:** right‑click a vault entry → **Load entry (decrypt to workspace)**, or **Vault: Load entry (decrypt to workspace)** from the Command Palette to pick an entry.
+- **Explorer:** right-click a file in VS Code's Explorer to encrypt it. The file picker also offers **Browse for another file** when workspace env files are listed. Open Vault settings from the view's menu or the Command Palette.
+- **Decrypt / load:** right‑click a vault entry → **Load entry (decrypt to workspace)**, or **Vault: Load entry (decrypt to workspace)** from the Command Palette to pick an entry. Locked vaults prompt for credentials. Confirm before replacing an existing file and save or discard pending edits first.
 - **Open:** click a workspace env row or **Vault: Open env file** — opens the file in the editor.
-- **Refresh** — always in the title bar; **Unlock** / **Lock** when the vault is initialized.
+- **Refresh** — always in the title bar; **Unlock** appears when the vault is locked and **Lock** when it is unlocked. Saving the active file first saves pending editor changes.
 
 ## Where is the panel?
 
@@ -46,9 +47,15 @@ code --install-extension packages/vscode-extension/vault-vscode-0.2.3.vsix
 
 (Adjust the filename to match `version` in `packages/vscode-extension/package.json`.)
 
+## GitHub and GitLab sync
+
+Use the cloud upload and download buttons at the top of the Vault sidebar, or run **Push Secrets to GitHub or GitLab** or **Pull GitLab Variables** from the Command Palette. You can also right-click an entry to push it. Create a vault before syncing. Choose the project and entry, then confirm the operation. Push can replace remote values; pull can replace a local entry. Backups remain enabled. A push may partially complete if the remote API fails.
+
+Set `GITHUB_TOKEN` or `GITLAB_TOKEN` in the environment that launches Cursor, or enter the name of another existing token environment variable. The token must have the appropriate project permissions. For self-hosted GitLab, set `GITLAB_URL` before launching Cursor; the extension requires HTTPS. GitHub secret values cannot be pulled back.
+
 ## Settings
 
-- **`vault.path`**: Vault directory relative to the first workspace folder, or an absolute path (default: `vault`).
+- **`vault.path`**: Optional vault directory override, relative to the first workspace folder or an absolute path. When empty, Vault's normal resolution applies: `ENV_PULL_VAULT`, the configured default, a manifest in the workspace root, or the `vault` directory. Vault's configured session TTL also applies.
 
 ## Build
 

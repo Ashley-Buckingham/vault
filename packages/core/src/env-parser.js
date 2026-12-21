@@ -24,7 +24,11 @@ function parseEnvContent(content) {
     let value = trimmed.slice(eqIdx + 1).trim();
 
     if (value.startsWith('"') && value.endsWith('"')) {
-      value = value.slice(1, -1).replace(/\\"/g, '"').replace(/\\n/g, "\n");
+      value = value.slice(1, -1).replace(/\\([\\"nr])/g, (_, c) => {
+        if (c === "n") return "\n";
+        if (c === "r") return "\r";
+        return c;
+      });
     } else if (value.startsWith("'") && value.endsWith("'")) {
       value = value.slice(1, -1).replace(/\\'/g, "'");
     }
@@ -51,7 +55,7 @@ function serializeEnv(env, keyOrder) {
   const lines = keys.map((key) => {
     const value = env[key];
     if (value == null) return `${key}=`;
-    const safe = /^[a-zA-Z0-9_.-]*$/.test(value) ? value : `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n")}"`;
+    const safe = /^[a-zA-Z0-9_.-]*$/.test(value) ? value : `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\r/g, "\\r").replace(/\n/g, "\\n")}"`;
     return `${key}=${safe}`;
   });
   return lines.join("\n") + (lines.length ? "\n" : "");

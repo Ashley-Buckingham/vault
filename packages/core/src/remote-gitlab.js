@@ -39,7 +39,7 @@ function resolveBaseUrl(options, processEnv = process.env) {
 function resolveProjectId(repo) {
   const s = String(repo).trim();
   if (/^\d+$/.test(s)) return s;
-  return encodeURIComponent(s);
+  return encodeURIComponent(decodeURIComponent(s));
 }
 
 /**
@@ -51,7 +51,7 @@ function resolveProjectId(repo) {
  * @param {object} [body] - JSON body for POST/PUT.
  * @returns {Promise<object>} Parsed JSON response.
  */
-function gitlabRequest(baseUrl, path, token, method = "GET", body = undefined) {
+function gitlabRequest(baseUrl, path, token, method = "GET", body = undefined, onHeaders) {
   return new Promise((resolve, reject) => {
     const u = new URL(path.startsWith("http") ? path : baseUrl + path);
     const bodyStr = body !== undefined ? JSON.stringify(body) : undefined;
@@ -88,7 +88,8 @@ function gitlabRequest(baseUrl, path, token, method = "GET", body = undefined) {
           err.statusCode = res.statusCode;
           return reject(err);
         }
-        resolve(Array.isArray(data) ? data : data);
+        if (onHeaders) onHeaders(res.headers);
+        resolve(data);
       });
     });
     req.on("error", reject);
@@ -105,9 +106,23 @@ function gitlabRequest(baseUrl, path, token, method = "GET", body = undefined) {
  * @returns {Promise<Array<{ key: string, value?: string, masked?: boolean }>>}
  */
 async function listProjectVariables(projectId, token, baseUrl) {
-  const path = `/api/v4/projects/${projectId}/variables`;
-  const data = await gitlabRequest(baseUrl, path, token);
-  return Array.isArray(data) ? data : [];
+  const variables = [];
+  let page = 1;
+  while (true) {
+    let next;
+    const path = `/api/v4/projects/${projectId}/variables?per_page=100&page=${page}`;
+    const data = await gitlabRequest(baseUrl, path, token, "GET", undefined, (headers) => {
+      next = headers["x-next-page"];
+    });
+    if (!Array.isArray(data)) throw new Error("Invalid GitLab variable list.");
+    variables.push(...data);
+    if (next === "" || (next == null && data.length < 100)) return variables;
+    const nextPage = next == null ? page + 1 : Number(next);
+    if (!Number.isSafeInteger(nextPage) || nextPage <= page) {
+      throw new Error("Invalid GitLab pagination.");
+    }
+    page = nextPage;
+  }
 }
 
 /**
@@ -120,20 +135,17 @@ async function listProjectVariables(projectId, token, baseUrl) {
  * @param {object} [opts] - { masked: boolean, protected: boolean }
  */
 async function setProjectVariable(projectId, key, value, token, baseUrl, opts = {}) {
-  const body = {
-    key,
-    value,
-    variable_type: "env_var",
-    masked: opts.masked === true,
-    protected: opts.protected === true,
-  };
+  const body = { value };
+  for (const flag of ["masked", "protected"]) {
+    if (typeof opts[flag] === "boolean") body[flag] = opts[flag];
+  }
   const putPath = `/api/v4/projects/${projectId}/variables/${encodeURIComponent(key)}`;
   try {
     await gitlabRequest(baseUrl, putPath, token, "PUT", body);
   } catch (err) {
     if (err.statusCode === 404) {
       const createPath = `/api/v4/projects/${projectId}/variables`;
-      await gitlabRequest(baseUrl, createPath, token, "POST", body);
+      await gitlabRequest(baseUrl, createPath, token, "POST", { key, ...body });
     } else {
       throw err;
     }
