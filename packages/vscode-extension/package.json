@@ -39,7 +39,7 @@
           "type": "string",
           "default": "",
           "scope": "window",
-          "description": "Override the Vault directory with an absolute path or a path relative to the first workspace folder. Leave empty to use Vault's normal environment and configuration defaults."
+          "markdownDescription": "Override the Vault directory with an absolute path or a path relative to the first workspace folder. Leave empty to use Vault's defaults. [Manage Git tokens](command:vault.manageTokens) using VS Code Secret Storage."
         }
       }
     },
@@ -57,9 +57,18 @@
         {
           "id": "vaultEntries",
           "name": "Vault"
+        },
+        {
+          "id": "vaultGitSync",
+          "name": "Git Sync"
         }
       ]
     },
+    "viewsWelcome": [
+      { "view": "vaultGitSync", "when": "vault.gitProvider == github", "contents": "GitHub origin detected. Compare secret names or push to GitHub Actions. GitHub does not expose secret values.\n[Check GitHub Differences](command:vault.checkSecrets)\n[Push to GitHub](command:vault.pushSecrets)\n[Manage GitHub Token](command:vault.manageTokens)" },
+      { "view": "vaultGitSync", "when": "vault.gitProvider == gitlab", "contents": "GitLab origin detected. Compare, push, or pull CI/CD variables.\n[Check GitLab Differences](command:vault.checkSecrets)\n[Push to GitLab](command:vault.pushSecrets)\n[Pull from GitLab](command:vault.pullSecrets)\n[Manage GitLab Token](command:vault.manageTokens)" },
+      { "view": "vaultGitSync", "when": "vault.gitProvider == unknown", "contents": "No supported Git origin detected. Choose a provider and project when syncing.\n[Check Differences](command:vault.checkSecrets)\n[Push Secrets](command:vault.pushSecrets)\n[Pull GitLab Variables](command:vault.pullSecrets)\n[Manage Git Tokens](command:vault.manageTokens)" }
+    ],
     "commands": [
       {
         "command": "vault.refresh",
@@ -92,6 +101,8 @@
       },
       { "command": "vault.pushSecrets", "title": "Vault: Push Secrets to GitHub or GitLab", "icon": "$(cloud-upload)" },
       { "command": "vault.pullSecrets", "title": "Vault: Pull GitLab Variables", "icon": "$(cloud-download)" },
+      { "command": "vault.checkSecrets", "title": "Vault: Check Git Secrets", "icon": "$(diff)" },
+      { "command": "vault.manageTokens", "title": "Vault: Manage Git Tokens", "icon": "$(key)" },
       {
         "command": "vault.openSettings",
         "title": "Vault: Open Settings",
@@ -125,8 +136,10 @@
         }
       ],
       "view/title": [
-        { "command": "vault.pushSecrets", "when": "view == vaultEntries", "group": "navigation@4" },
-        { "command": "vault.pullSecrets", "when": "view == vaultEntries", "group": "navigation@5" },
+        { "command": "vault.checkSecrets", "when": "view == vaultGitSync", "group": "navigation@0" },
+        { "command": "vault.pushSecrets", "when": "view == vaultGitSync", "group": "navigation@1" },
+        { "command": "vault.pullSecrets", "when": "view == vaultGitSync && vault.gitProvider != github", "group": "navigation@2" },
+        { "command": "vault.manageTokens", "when": "view == vaultGitSync", "group": "navigation@3" },
         {
           "command": "vault.createVault",
           "when": "view == vaultEntries && vault:notInitialized",
@@ -154,6 +167,7 @@
         }
       ],
       "view/item/context": [
+        { "command": "vault.checkSecrets", "when": "view == vaultEntries && viewItem == vaultEntry", "group": "2_sync" },
         { "command": "vault.pushSecrets", "when": "view == vaultEntries && viewItem == vaultEntry", "group": "2_sync" },
         {
           "command": "vault.loadEntry",

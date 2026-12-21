@@ -49,9 +49,13 @@ code --install-extension packages/vscode-extension/vault-vscode-0.2.3.vsix
 
 ## GitHub and GitLab sync
 
-Use the cloud upload and download buttons at the top of the Vault sidebar, or run **Push Secrets to GitHub or GitLab** or **Pull GitLab Variables** from the Command Palette. You can also right-click an entry to push it. Create a vault before syncing. Choose the project and entry, then confirm the operation. Push can replace remote values; pull can replace a local entry. Backups remain enabled. A push may partially complete if the remote API fails.
+Open the **Git Sync** section in the Vault sidebar for push, pull, and token management. You can also use the Command Palette or right-click an entry to push it. Create a vault before syncing. Choose the project and entry, then confirm the operation. Push can replace remote values; pull can replace a local entry. Backups remain enabled. A push may partially complete if the remote API fails.
 
-Set `GITHUB_TOKEN` or `GITLAB_TOKEN` in the environment that launches Cursor, or enter the name of another existing token environment variable. The token must have the appropriate project permissions. For self-hosted GitLab, set `GITLAB_URL` before launching Cursor; the extension requires HTTPS. GitHub secret values cannot be pulled back.
+The first workspace folder's Git `origin` selects GitHub or GitLab and prefills the project. GitHub shows check and push actions; GitLab also shows pull. With no recognized origin, select a provider and project manually. For self-hosted GitLab, a recognized origin determines the HTTPS API server and token scope; otherwise `GITLAB_URL` selects it. GitHub Enterprise is not supported by the GitHub API integration.
+
+Use **Check Differences** to compare an entry with a remote project without changing either side. The results show key names and statuses, never values. GitLab comparisons identify matching or different values and flag multiple environment scopes. GitHub only exposes secret names, so existing values cannot be compared. Remote-only entries are not removed by a push. Results are a snapshot and may change before a later push.
+
+Choose **Manage Git Tokens** in Git Sync or from Vault settings to paste, replace, or remove a token. Tokens are stored in VS Code Secret Storage, separate from settings, per provider and GitLab server. Stored tokens take precedence over `GITHUB_TOKEN` or `GITLAB_TOKEN` in Cursor's environment. The token must have appropriate project permissions. For self-hosted GitLab, set `GITLAB_URL` to its HTTPS origin before launching Cursor. GitHub secret values cannot be pulled back.
 
 ## Settings
 

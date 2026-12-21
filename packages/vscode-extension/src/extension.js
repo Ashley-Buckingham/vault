@@ -5,6 +5,7 @@ const path = require("node:path");
 const os = require("node:os");
 const vscode = require("vscode");
 const vaultCore = require("@vault/core");
+const { compareSecrets } = require("./sync-diff");
 
 /** @typedef {'status' | 'section' | 'envFile' | 'vaultEntry' | 'message'} VaultItemKind */
 
@@ -193,12 +194,15 @@ function activate(context) {
   const tree = new VaultTreeProvider(context, output);
   context.subscriptions.push(
     vscode.window.registerTreeDataProvider("vaultEntries", tree),
+    vscode.window.registerTreeDataProvider("vaultGitSync", { getTreeItem: (item) => item, getChildren: () => [] }),
     vscode.commands.registerCommand("vault.refresh", () => tree.refresh()),
     vscode.commands.registerCommand("vault.unlock", () => unlockVault(context, output)),
     vscode.commands.registerCommand("vault.lock", () => lockVault(context, output)),
     vscode.commands.registerCommand("vault.status", () => showStatus(context, output)),
     vscode.commands.registerCommand("vault.pushSecrets", (item) => syncRemote(context, output, "push", item)),
     vscode.commands.registerCommand("vault.pullSecrets", () => syncRemote(context, output, "pull")),
+    vscode.commands.registerCommand("vault.checkSecrets", (item) => syncRemote(context, output, "check", item)),
+    vscode.commands.registerCommand("vault.manageTokens", () => manageGitTokens(context)),
     vscode.commands.registerCommand("vault.openSettings", () => vscode.commands.executeCommand("workbench.action.openSettings", "@ext:vault.vault-vscode")),
     vscode.commands.registerCommand("vault.loadEntry", (item) => loadEntry(context, output, item)),
     vscode.commands.registerCommand("vault.saveActiveFile", () => saveActiveFile(context, output)),
@@ -210,6 +214,12 @@ function activate(context) {
 
   void vscode.commands.executeCommand("setContext", "vault:initialized", false);
   void vscode.commands.executeCommand("setContext", "vault:notInitialized", true);
+  void vscode.commands.executeCommand("setContext", "vault.gitProvider", "unknown");
+  const updateOrigin = async () => {
+    const remote = await workspaceOrigin(context);
+    await vscode.commands.executeCommand("setContext", "vault.gitProvider", remote?.provider || "unknown");
+  };
+  void updateOrigin();
 
   let watchers = [];
   const watchFiles = () => {
@@ -219,12 +229,16 @@ function activate(context) {
     if (!folder) return;
     watchers.push(
       vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, "**/.env*")),
-      vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(resolveVaultDirPath(context), "**/*"))
+      vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(resolveVaultDirPath(context), "**/*")),
+      vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, "**/.git/config"))
     );
     for (const w of watchers) {
       w.onDidChange(() => tree.refresh());
       w.onDidCreate(() => tree.refresh());
       w.onDidDelete(() => tree.refresh());
+      w.onDidChange(() => { void updateOrigin(); });
+      w.onDidCreate(() => { void updateOrigin(); });
+      w.onDidDelete(() => { void updateOrigin(); });
     }
   };
   watchFiles();
@@ -237,7 +251,9 @@ function activate(context) {
   }), vscode.workspace.onDidChangeWorkspaceFolders(() => {
     watchFiles();
     tree.refresh();
+    void updateOrigin();
   }));
+  if (vscode.window.onDidChangeWindowState) context.subscriptions.push(vscode.window.onDidChangeWindowState((state) => { if (state.focused) void updateOrigin(); }));
   context.subscriptions.push(output);
 }
 
@@ -706,27 +722,88 @@ async function showStatus(context, output) {
   }
 }
 
+async function workspaceOrigin(context) {
+  const folder = vscode.workspace.workspaceFolders?.[0];
+  if (!folder || !vaultCore.gitRemote) return null;
+  const remote = await vaultCore.gitRemote.getGitRemote(folder.uri.fsPath);
+  if (!remote) return null;
+  try {
+    const raw = remote.url.startsWith("git@") ? `https://${remote.url.slice(4).replace(":", "/")}` : remote.url;
+    const url = new URL(raw);
+    if (remote.provider === "github" && url.hostname.toLowerCase() !== "github.com") return null;
+    return { provider: remote.provider, repo: remote.repo, origin: `https://${url.host}` };
+  } catch { return null; }
+}
+
+function gitlabOrigin(remote) {
+  const url = new URL(remote?.provider === "gitlab" ? remote.origin : process.env.GITLAB_URL || "https://gitlab.com");
+  if (url.protocol !== "https:" || url.username || url.password || url.pathname !== "/" || url.search || url.hash) {
+    throw new Error("GITLAB_URL must be an HTTPS origin without credentials or a path.");
+  }
+  return url.origin;
+}
+
+function tokenKey(provider, origin) {
+  return `vault.gitToken.${provider}.${origin}`;
+}
+
+async function manageGitTokens(context) {
+  try {
+    const remote = await workspaceOrigin(context);
+    const choice = remote ? { label: remote.provider === "github" ? "GitHub" : "GitLab", provider: remote.provider } : await vscode.window.showQuickPick([
+      { label: "GitHub", provider: "github" },
+      { label: "GitLab", provider: "gitlab" },
+    ], { placeHolder: "Choose a provider to manage its token" });
+    if (!choice) return;
+    const origin = choice.provider === "github" ? "https://github.com" : gitlabOrigin(remote);
+    const key = tokenKey(choice.provider, origin);
+    const exists = !!(await context.secrets.get(key));
+    const action = await vscode.window.showQuickPick([
+      { label: exists ? "Replace token" : "Store token", action: "store" },
+      ...(exists ? [{ label: "Remove token", action: "delete" }] : []),
+    ], { placeHolder: `Manage ${choice.label} token for ${origin}` });
+    if (!action) return;
+    if (action.action === "delete") {
+      await context.secrets.delete(key);
+      vscode.window.showInformationMessage(`${choice.label} token removed.`);
+      return;
+    }
+    const token = await vscode.window.showInputBox({ title: `${choice.label} token for ${origin}`, prompt: "Paste an access token. It will be stored in VS Code Secret Storage.", password: true, ignoreFocusOut: true, validateInput: (value) => value.trim() ? null : "Enter a token." });
+    if (token === undefined) return;
+    await context.secrets.store(key, token.trim());
+    vscode.window.showInformationMessage(`${choice.label} token stored securely.`);
+  } catch (err) {
+    vscode.window.showErrorMessage(`Could not manage Git token: ${err.message || String(err)}`);
+  }
+}
+
 async function syncRemote(context, output, direction, item) {
   try {
-    const ctx = makeCtx(context);
     const vaultDir = resolveVaultDirPath(context);
+    let ctx = makeCtx(context);
     const status = await ctx.getVaultStatus(vaultDir);
     if (!status.initialized) {
       vscode.window.showWarningMessage("Create a vault before syncing secrets.");
       return;
     }
-    let provider = "gitlab";
-    if (direction === "push") {
+    const remote = await workspaceOrigin(context);
+    if (direction === "pull" && remote?.provider === "github") {
+      vscode.window.showWarningMessage("GitHub does not expose secret values for pulling.");
+      return;
+    }
+    let provider = remote?.provider || "gitlab";
+    if (direction !== "pull" && !remote) {
       const choice = await vscode.window.showQuickPick([
         { label: "GitHub Actions secrets", provider: "github" },
         { label: "GitLab CI/CD variables", provider: "gitlab" },
-      ], { placeHolder: "Choose where to push secrets" });
+      ], { placeHolder: direction === "check" ? "Choose a provider to compare" : "Choose where to push secrets" });
       if (!choice) return;
       provider = choice.provider;
     }
     const repo = await vscode.window.showInputBox({
-      title: direction === "push" ? "Push secrets" : "Pull GitLab variables",
+      title: direction === "check" ? "Check secrets" : direction === "push" ? "Push secrets" : "Pull GitLab variables",
       prompt: provider === "github" ? "GitHub repository (owner/repo)" : "GitLab project ID or group/project",
+      value: remote?.repo || "",
       placeHolder: provider === "github" ? "owner/repository" : "group/project or numeric project ID",
       validateInput: (value) => {
         const s = value.trim();
@@ -735,26 +812,21 @@ async function syncRemote(context, output, direction, item) {
       },
     });
     if (repo === undefined) return;
+    const origin = provider === "github" ? "https://github.com" : gitlabOrigin(remote);
     const defaultToken = provider === "github" ? "GITHUB_TOKEN" : "GITLAB_TOKEN";
-    const tokenEnv = await vscode.window.showInputBox({
-      prompt: "Environment variable containing the access token",
-      value: defaultToken,
-      validateInput: (value) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(value) ? null : "Enter a valid environment variable name.",
-    });
-    if (tokenEnv === undefined) return;
-    if (!process.env[tokenEnv]?.trim()) {
-      vscode.window.showErrorMessage(`${tokenEnv} is not set in Cursor's environment. Start Cursor with the token set and try again.`);
+    const storedToken = await context.secrets.get(tokenKey(provider, origin));
+    const token = storedToken || process.env[defaultToken];
+    if (!token?.trim()) {
+      vscode.window.showWarningMessage(`No ${provider} token for ${origin}. Use Vault: Manage Git Tokens or set ${defaultToken} before starting Cursor.`);
       return;
     }
-    if (provider === "gitlab" && process.env.GITLAB_URL) {
-      const url = new URL(process.env.GITLAB_URL);
-      if (url.protocol !== "https:") throw new Error("GITLAB_URL must use HTTPS for sync from the extension.");
-    }
+    const rt = runtimeForWorkspace(context);
+    ctx = vaultCore.createVaultContext({ ...rt, env: { ...rt.env, [defaultToken]: token, ...(provider === "gitlab" ? { GITLAB_URL: origin } : {}) } });
     let name = item?.entryName;
     const entries = await ctx.getEntriesList(vaultDir);
-    if (direction === "push" && !name) {
+    if (direction !== "pull" && !name) {
       if (!entries.length) { vscode.window.showWarningMessage("No vault entries to push."); return; }
-      const selected = await vscode.window.showQuickPick(entries.map((e) => ({ label: e.name, description: formatPayloadHint(e.payload) })), { placeHolder: "Choose the vault entry to push" });
+      const selected = await vscode.window.showQuickPick(entries.map((e) => ({ label: e.name, description: formatPayloadHint(e.payload) })), { placeHolder: direction === "check" ? "Choose the vault entry to compare" : "Choose the vault entry to push" });
       if (!selected) return;
       name = selected.label;
     }
@@ -762,13 +834,40 @@ async function syncRemote(context, output, direction, item) {
       name = await vscode.window.showInputBox({ prompt: "Vault entry to create or replace", value: "gitlab-env", validateInput: (value) => /^[A-Za-z0-9._-]+$/.test(value) ? null : "Use letters, numbers, dots, underscores or hyphens." });
       if (name === undefined) return;
     }
-    const destination = provider === "github" ? "GitHub" : `GitLab (${process.env.GITLAB_URL || "https://gitlab.com"})`;
+    if (direction === "check") {
+      const result = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: "Vault: Comparing secrets" }, async () => {
+        const options = await vaultOptions(status);
+        const plaintext = await ctx.getEntryPlaintext(vaultDir, name, options);
+        const local = vaultCore.envParser.parseEnvContent(plaintext);
+        let remote;
+        if (provider === "github") {
+          const { owner, repo: repoName } = vaultCore.remoteGithub.parseRepo(repo.trim());
+          remote = (await vaultCore.remoteGithub.listRepositorySecrets(owner, repoName, token)).map((key) => ({ key }));
+        } else {
+          const project = vaultCore.remoteGitlab.resolveProjectId(repo.trim());
+          remote = await vaultCore.remoteGitlab.listProjectVariables(project, token, origin);
+        }
+        return compareSecrets(local, remote, provider);
+      });
+      if (!result.length) { vscode.window.showInformationMessage("No secrets found in the entry or project."); return; }
+      const reviewed = await vscode.window.showQuickPick([
+        { label: "$(cloud-upload) Continue to push…", description: "Review and confirm before updating remote values", push: true },
+        ...result.map((row) => ({ label: row.name, description: row.status })),
+      ], {
+        title: `Comparison: ${name} ↔ ${repo.trim()}`,
+        placeHolder: provider === "github" ? "GitHub values cannot be compared" : "Values are hidden",
+        matchOnDescription: true,
+      });
+      if (!reviewed?.push) return;
+      direction = "push";
+    }
+    const destination = provider === "github" ? "GitHub" : `GitLab (${origin})`;
     const message = direction === "push"
       ? `Push entries from “${name}” to ${destination} project ${repo.trim()}? Existing remote values may be replaced.`
       : `Pull variables from ${destination} project ${repo.trim()} into “${name}”? An existing entry will be replaced.`;
     const confirmed = await vscode.window.showWarningMessage(message, { modal: true }, direction === "push" ? "Push" : "Pull");
     if (confirmed !== (direction === "push" ? "Push" : "Pull")) return;
-    const options = { ...await vaultOptions(status), vault: vaultDir, provider, repo: repo.trim(), name, "token-env": tokenEnv, _: [], log: (line) => output.append(line) };
+    const options = { ...await vaultOptions(status), vault: vaultDir, provider, repo: repo.trim(), name, _: [], log: (line) => output.append(line) };
     await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `Vault: ${direction === "push" ? "Pushing secrets" : "Pulling variables"}` }, async () => {
       if (direction === "push") await ctx.pushSecretsCommand(options);
       else await ctx.pullSecretsCommand(options);

@@ -15,6 +15,7 @@ async function getGitRemote(dir) {
     url = execSync("git remote get-url origin", {
       encoding: "utf8",
       cwd,
+      stdio: ["ignore", "pipe", "ignore"],
     }).trim();
   } catch {
     return null;

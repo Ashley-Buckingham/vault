@@ -144,10 +144,14 @@ async function setRepositorySecret(owner, repo, secretName, secretValue, token) 
  * @returns {Promise<string[]>} Secret names.
  */
 async function listRepositorySecrets(owner, repo, token) {
-  const path = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/actions/secrets?per_page=100`;
-  const data = await githubRequest(GITHUB_API, path, token);
-  const secrets = data.secrets || [];
-  return secrets.map((s) => s.name);
+  const names = [];
+  for (let page = 1; ; page++) {
+    const path = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/actions/secrets?per_page=100&page=${page}`;
+    const data = await githubRequest(GITHUB_API, path, token);
+    if (!Array.isArray(data.secrets)) throw new Error("Invalid GitHub secret list.");
+    names.push(...data.secrets.map((s) => s.name));
+    if (data.secrets.length < 100 || (Number.isInteger(data.total_count) && names.length >= data.total_count)) return names;
+  }
 }
 
 module.exports = {
